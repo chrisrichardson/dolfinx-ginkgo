@@ -108,7 +108,8 @@ using U = typename dolfinx::scalar_value_t<T>;
 // divided into two triangles, and the finite element space (specified
 // in the form file) defined relative to this mesh, we do as follows:
 
-int main(int argc, char *argv[]) {
+int main(int argc, char* argv[])
+{
   MPI_Init(&argc, &argv);
   dolfinx::init_logging(argc, argv);
 
@@ -124,8 +125,8 @@ int main(int argc, char *argv[]) {
         basix::element::lagrange_variant::unset,
         basix::element::dpc_variant::unset, false);
 
-    auto V =
-        std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
+    auto V
+        = std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
             mesh, std::make_shared<fem::FiniteElement<U>>(element)));
 
     //  Next, we define the variational formulation by initializing the
@@ -141,8 +142,8 @@ int main(int argc, char *argv[]) {
     // Define variational forms
     fem::Form<T> a = fem::create_form<T>(*form_poisson_a, {V, V}, {},
                                          {{"kappa", kappa}}, {}, {});
-    fem::Form<T> L =
-        fem::create_form<T>(*form_poisson_L, {V}, {{"f", u}}, {}, {}, {});
+    fem::Form<T> L
+        = fem::create_form<T>(*form_poisson_L, {V}, {{"f", u}}, {}, {}, {});
 
     //  Now, the Dirichlet boundary condition ($u = 0$) can be created
     //  using the class {cpp:class}`DirichletBC`. A
@@ -157,25 +158,31 @@ int main(int argc, char *argv[]) {
 
     // Define boundary condition
 
-    std::vector facets = mesh::locate_entities_boundary(*mesh, 2, [](auto x) {
-      using U = typename decltype(x)::value_type;
-      constexpr U eps = 1.0e-8;
-      std::vector<std::int8_t> marker(x.extent(1), false);
-      for (std::size_t p = 0; p < x.extent(1); ++p) {
-        auto x0 = x(0, p);
-        if (std::abs(x0) < eps or std::abs(x0 - 1.0) < eps)
-          marker[p] = true;
-      }
-      return marker;
-    });
+    std::vector facets = mesh::locate_entities_boundary(
+        *mesh, 2,
+        [](auto x)
+        {
+          using U = typename decltype(x)::value_type;
+          constexpr U eps = 1.0e-8;
+          std::vector<std::int8_t> marker(x.extent(1), false);
+          for (std::size_t p = 0; p < x.extent(1); ++p)
+          {
+            auto x0 = x(0, p);
+            if (std::abs(x0) < eps or std::abs(x0 - 1.0) < eps)
+              marker[p] = true;
+          }
+          return marker;
+        });
     std::vector bdofs = fem::locate_dofs_topological(
         *V->mesh()->topology_mutable(), *V->dofmap(), 2, facets);
     fem::DirichletBC<T> bc(0, bdofs, V);
 
     u->interpolate(
-        [](auto x) -> std::pair<std::vector<T>, std::vector<std::size_t>> {
+        [](auto x) -> std::pair<std::vector<T>, std::vector<std::size_t>>
+        {
           std::vector<T> f;
-          for (std::size_t p = 0; p < x.extent(1); ++p) {
+          for (std::size_t p = 0; p < x.extent(1); ++p)
+          {
             auto dx = (x(0, p) - 0.5) * (x(0, p) - 0.5);
             auto dy = (x(1, p) - 0.5) * (x(1, p) - 0.5);
             f.push_back(10 * std::exp(-(dx + dy) / 0.02));
@@ -215,13 +222,13 @@ int main(int argc, char *argv[]) {
     bc.set(b.array(), std::nullopt);
     std::cout << "b.norm = " << dolfinx::la::norm(b) << "\n";
 
+    // Copy RHS to device
     la::Vector<T, thrust::device_vector<T>> b_device(b);
     la::Vector<T, thrust::device_vector<T>> u_device(*(u->x()));
 
     // Solve here A.u = b
 
     auto executor = gko::CudaExecutor::create(0, gko::OmpExecutor::create());
-    //    auto executor = gko::ReferenceExecutor::create();
     int nnz = A_device.cols().size();
     int nrows1 = A_device.row_ptr().size();
 
@@ -229,35 +236,25 @@ int main(int argc, char *argv[]) {
     using vec = gko::matrix::Dense<>;
     using val_array = gko::array<T>;
 
-    //    auto b_gko =
-    //        vec::create(executor, gko::dim<2>(nrows, 1),
-    //                    val_array::view(executor, nrows, b.array().data()),
-    //                    1);
-    auto b_gko = vec::create(executor, gko::dim<2>(nrows, 1));
-    auto u_gko = vec::create(executor, gko::dim<2>(nrows, 1));
+    auto b_gko = vec::create(
+        executor, gko::dim<2>(nrows, 1),
+        val_array::view(executor, nrows, b_device.array().data().get()), 1);
+
+    auto u_gko = vec::create(
+        executor, gko::dim<2>(nrows, 1),
+        val_array::view(executor, nrows, u_device.array().data().get()), 1);
 
     using mtx = gko::matrix::Csr<>;
     auto mat = mtx::create(executor, gko::dim<2>(nrows), nnz);
-    mtx::value_type *values = mat->get_values();
-    mtx::index_type *row_ptr = mat->get_row_ptrs();
-    mtx::index_type *col_idx = mat->get_col_idxs();
+    mtx::value_type* values = mat->get_values();
+    mtx::index_type* row_ptr = mat->get_row_ptrs();
+    mtx::index_type* col_idx = mat->get_col_idxs();
 
     thrust::copy(A_device.values().begin(), A_device.values().end(), values);
     thrust::copy(A_device.cols().begin(), A_device.cols().end(), col_idx);
     thrust::copy(A_device.row_ptr().begin(), A_device.row_ptr().end(), row_ptr);
 
     std::cout << "mat contains " << mat->get_num_stored_elements() << "\n";
-
-    using vec = gko::matrix::Dense<T>;
-
-    //    auto b_gko = vec::create(
-    //        executor, gko::dim<2>(nrows, 1),
-    //        gko::array<T>::view(executor, nrows,
-    //        b_device.array().data().get()), 0);
-
-    //    auto u_gko = vec::create(executor, gko::dim<2>(nrows, 1));
-    //        gko::array<T>::view(executor, nrows,
-    //        u_device.array().data().get()), 0);
 
     std::cout << "u.norm [0] = " << dolfinx::la::norm(*u->x()) << "\n";
     mat->apply(b_gko, u_gko);
@@ -271,15 +268,16 @@ int main(int argc, char *argv[]) {
     using cg = gko::solver::Cg<T>;
     using bj = gko::preconditioner::Jacobi<T, std::int32_t>;
     const gko::remove_complex<T> reduction_factor = 1e-7;
-    auto solver =
-        cg::build()
-            .with_criteria(
-                gko::stop::Iteration::build().with_max_iters(100),
-                gko::stop::ResidualNorm<T>::build().with_reduction_factor(
-                    reduction_factor))
-            .with_preconditioner(bj::build())
-            .on(executor)
-            ->generate(clone(executor, mat)); // copy the matrix to the executor
+    auto solver
+        = cg::build()
+              .with_criteria(
+                  gko::stop::Iteration::build().with_max_iters(100),
+                  gko::stop::ResidualNorm<T>::build().with_reduction_factor(
+                      reduction_factor))
+              .with_preconditioner(bj::build())
+              .on(executor)
+              ->generate(
+                  clone(executor, mat)); // copy the matrix to the executor
 
     tsolve1.stop();
     tsolve1.flush();
@@ -287,7 +285,8 @@ int main(int argc, char *argv[]) {
     io::XDMFFile file(MPI_COMM_WORLD, "u.xdmf", "w");
     file.write_mesh(*mesh);
 
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < 20; ++i)
+    {
 
       dolfinx::common::Timer tsolve2("Tsolve2");
       solver->apply(b_gko, u_gko);
